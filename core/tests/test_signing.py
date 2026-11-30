@@ -8,6 +8,7 @@ from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 
+from asn1crypto import cms
 from asn1crypto import x509 as asn1_x509
 from django.db import IntegrityError as DatabaseIntegrityError
 from django.db.models import ProtectedError
@@ -314,6 +315,32 @@ class VerifyPdfTests(SimpleTestCase):
         self.assertTrue(result.intact)  # the signed part itself is unchanged
         self.assertTrue(result.modified_after_signing)
         self.assertEqual(result.coverage, "ENTIRE_REVISION")
+
+    def _contents_span(self, data):
+        """Start/end of the /Contents hex digits (inside the < >)."""
+        [signature] = PdfFileReader(BytesIO(data)).embedded_signatures
+        _, length1, start2, _ = signature.byte_range
+        return length1 + 1, start2 - 1
+
+    def test_forged_rsa_signature_is_invalid(self):
+        """Document digest still matches, but the RSA value over signedAttrs does not."""
+        start, end = self._contents_span(self.signed)
+        der = bytes.fromhex(self.signed[start:end].decode())
+        content = cms.ContentInfo.load(der.rstrip(b"\x00"))["content"]
+        sig_value = content["signer_infos"][0]["signature"].native
+        # find the RSA value in /Contents (hex case depends on the writer) and change one digit
+        hex_at = self.signed.lower().index(sig_value.hex().encode(), start)
+        tampered = bytearray(self.signed)
+        tampered[hex_at] = ord("0") if tampered[hex_at] != ord("0") else ord("1")
+        result = verify_pdf(bytes(tampered), [self.owner])
+        self.assertEqual(result.status, "invalid")
+        self.assertTrue(result.intact)
+        self.assertFalse(result.valid)
+
+    def test_byte_range_must_start_at_zero(self):
+        tampered = self.signed.replace(b"/ByteRange [0 ", b"/ByteRange [1 ", 1)
+        self.assertNotEqual(tampered, self.signed)
+        self.assertEqual(verify_pdf(tampered, [self.owner]).status, "invalid")
 
     def test_verify_other_users_certificate_is_unknown_signer(self):
         someone_else = build_signing_certificate(generate_rsa_key_pair(), "budi")
