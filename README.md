@@ -297,6 +297,55 @@ Run the tests:
 uv run python manage.py test core
 ```
 
+## What the stored bytes look like
+
+The original file is never written to disk. Each upload is stored as three
+ciphertext blobs under `media/ciphertexts/<year>/<month>/`, one per algorithm
+(`<record id>-AES.bin`, `-DES.bin`, `-RC4.bin`). Salt, IV/nonce and tag live in
+the database, so a blob alone holds no readable trace of the original.
+
+![An MKV scan video (left) and its AES-GCM ciphertext blob (right) in a hex editor](docs/cipher-safe/Images/hex-compare.png)
+
+Left: an MKV video uploaded as **Medical video**. Its format is readable
+straight from the bytes: the Matroska signature `1A 45 DF A3`, the word
+`matroska` at `0x18`, and runs of `00` padding from `0x80`. Right: the same
+file's AES blob (`3-AES.bin`). No signature, no readable text, no zero runs:
+the structure is gone.
+
+![The same MKV's RC4 blob (left) and DES-CTR blob (right) in a hex editor](docs/cipher-safe/Images/hex-compare-rc4-des.png)
+
+The RC4 (`3-RC4.bin`) and DES (`3-DES.bin`) blobs of the same file are just as
+structureless, and all three differ from each other from the first byte:
+
+| Copy | First bytes |
+| --- | --- |
+| Original MKV | `1A 45 DF A3` (Matroska signature) |
+| AES-256-GCM | `5C 7B E5 97` |
+| DES-CTR | `6F E7 5F D4` |
+| RC4 | `AA 04 42 6D` |
+
+Each algorithm uses its own key, derived with a fresh salt, so encrypting the
+same file never gives the same bytes twice. (Other signatures: `89 50 4E 47` =
+`‰PNG`, `25 50 44 46` = `%PDF`, `47 49 46 38` = `GIF8`.)
+
+To reproduce it:
+
+1. Upload a dummy file in the app, then list the newest record's blobs
+   (from this folder):
+
+   ```powershell
+   uv run python manage.py shell -c "from core.models import FileCiphertext as F; [print(c.file_id, c.algorithm, c.blob.path) for c in F.objects.order_by('-file__created_at')[:3]]"
+   ```
+
+2. In VS Code, install Microsoft's **Hex Editor** extension
+   (`ms-vscode.hexeditor`). Open the original file and each blob with
+   right-click → **Open With…** → **Hex Editor**, and split them side by side.
+
+Without VS Code, `Format-Hex -Path <file> | Select-Object -First 4` in
+PowerShell prints the first 64 bytes. With Docker (setup 2a) the blobs are in
+the `media` volume: run the step 1 command through
+`docker compose exec api python manage.py shell -c "..."`.
+
 ## API
 
 All endpoints are under `/api/`. Authenticated calls send
